@@ -6,6 +6,11 @@ Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label:
+          default: "Common Configuration"
+        Parameters:
+          - ProjectName
+          - Environment
+      - Label:
           default: "CI Configuration"
         Parameters:
           - CiSuffix
@@ -19,6 +24,10 @@ Metadata:
           - StageName
           - MethodsDependencyVersion
     ParameterLabels:
+      ProjectName:
+        default: "Project Name"
+      Environment:
+        default: "Environment"
       CiSuffix:
         default: "CI Suffix"
       RestApiId:
@@ -29,6 +38,20 @@ Metadata:
         default: "Methods Dependency Version"
 
 Parameters:
+  ProjectName:
+    Type: String
+    Default: "cfn-nested"
+    Description: "Project name used in resource tags"
+    MinLength: 1
+    MaxLength: 20
+    AllowedPattern: "^[a-z0-9-]+$"
+    ConstraintDescription: "Project name must be lowercase letters, numbers, and hyphens only"
+
+  Environment:
+    Type: String
+    Default: devl
+    Description: "Deployment environment used in resource tags"
+
   CiSuffix:
     Type: String
     Default: ""
@@ -121,6 +144,11 @@ Resources:
       DeploymentId: !Ref CiRestApiDeployment
       StageName: !Ref StageName
       TracingEnabled: true
+      Tags:
+        - Key: ProjectName
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
 
   # ---------------------------------------------------------------------------
   # Non-CI path: deploy and stage onto the existing REST API (RestApiId).
@@ -148,6 +176,11 @@ Resources:
       DeploymentId: !Ref RestApiDeployment
       StageName: !Ref StageName
       TracingEnabled: true
+      Tags:
+        - Key: ProjectName
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
 
 Outputs:
   RestApiId:
