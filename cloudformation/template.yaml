@@ -1,137 +1,170 @@
 AWSTemplateFormatVersion: '2010-09-09'
 
-Description: 'Root CloudFormation template that invokes a nested S3 bucket stack'
+Description: 'Creates an API Gateway Deployment and Stage. In CI (CiSuffix set) it also creates the REST API and a MOCK method; otherwise it deploys onto an existing REST API.'
 
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label:
-          default: "Nested Stack Configuration"
-        Parameters:
-          - NestedStacksS3BucketName
-      - Label:
-          default: "Common Bucket Configuration"
-        Parameters:
-          - ProjectName
-          - Environment
-      - Label:
-          default: "Bucket Configuration"
-        Parameters:
-          - BucketBaseName
-      - Label:
-          default: "Encryption Configuration"
-        Parameters:
-          - KmsKey
-          - EnableBucketKey
-      - Label:
-          default: "Advanced Configuration"
+          default: "CI Configuration"
         Parameters:
           - CiSuffix
+      - Label:
+          default: "REST API Configuration"
+        Parameters:
+          - RestApiId
+      - Label:
+          default: "Stage Configuration"
+        Parameters:
+          - StageName
+          - MethodsDependencyVersion
     ParameterLabels:
-      NestedStacksS3BucketName:
-        default: "S3 Bucket Name"
-      ProjectName:
-        default: "Project Name"
-      BucketBaseName:
-        default: "Bucket Base Name"
-      Environment:
-        default: "Environment"
       CiSuffix:
         default: "CI Suffix"
-      KmsKey:
-        default: "KMS Key (ARN / Alias)"
-      EnableBucketKey:
-        default: "Enable S3 Bucket Key"
+      RestApiId:
+        default: "REST API ID"
+      StageName:
+        default: "Stage Name"
+      MethodsDependencyVersion:
+        default: "Methods Dependency Version"
 
 Parameters:
-  NestedStacksS3BucketName:
-    Type: String
-    Default: "subhamay-cfn-templates-bucket-270453428528-us-east-1"
-    Description: "S3 bucket name where the nested CloudFormation template is stored"
-    MinLength: 3
-    MaxLength: 63
-    AllowedPattern: "^[a-z0-9][a-z0-9.-]*[a-z0-9]$"
-    ConstraintDescription: "S3 bucket name must be 3-63 characters, start and end with lowercase letter or number, and can contain hyphens and dots"
-
-  ProjectName:
-    Type: String
-    Default: "ztc-etl"
-    Description: "Project name to use as a bucket prefix"
-    MinLength: 1
-    MaxLength: 20
-    AllowedPattern: "^[a-z0-9-]+$"
-    ConstraintDescription: "Project name must be lowercase letters, numbers, and hyphens only"
-
-  BucketBaseName:
-    Type: String
-    Default: "csv-raw-data"
-    MinLength: 1
-    MaxLength: 20
-    AllowedPattern: "^[a-z0-9.-]+$"
-    ConstraintDescription: "Bucket base name must be 1-20 characters and can only contain lowercase letters, numbers, hyphens, and dots"
-    Description: Base name for the S3 bucket (account ID, environment, and region will be appended)
-
-  KmsKey:
-    Type: String
-    Default: ""
-    AllowedPattern: "^(alias/[a-zA-Z0-9_-]+|arn:aws:kms:[a-z0-9-]+:[0-9]+:key/[a-zA-Z0-9-]+|[a-zA-Z0-9_-]+)?$"
-    ConstraintDescription: "KMS Key can be a key name (e.g., my-key, auto-converted to alias/my-key), a KMS key alias (e.g., alias/my-key), or a full KMS key ARN (e.g., arn:aws:kms:region:account:key/key-id), or leave empty for no KMS encryption"
-    Description: "Optional KMS Key for S3 bucket encryption. Accepts: key name (my-key), alias (alias/my-key), or ARN (arn:aws:kms:region:account:key/key-id). Plain key names are auto-converted to aliases."
-
-  EnableBucketKey:
-    Type: String
-    Default: "false"
-    AllowedValues:
-      - "true"
-      - "false"
-    Description: "Enable S3 Bucket Key for KMS encryption cost optimization (only applicable when KmsKey is provided)"
-
-  Environment:
-    Type: String
-    Default: devl
-    Description: "Deployment environment for the S3 bucket"
-
   CiSuffix:
     Type: String
     Default: ""
-    Description: "Optional CI suffix to append to the bucket name"
+    Description: "Optional CI suffix. When set, the stack runs as a CI pipeline and creates its own REST API and MOCK method. Leave empty for a normal deployment."
+
+  RestApiId:
+    Type: String
+    Default: ""
+    Description: "ID of the existing REST API to deploy onto. Required when CiSuffix is empty; ignored when CiSuffix is set."
+
+  StageName:
+    Type: String
+    Default: prod
+    Description: "Name of the API Gateway stage to create"
+    MinLength: 1
+    MaxLength: 128
+    AllowedPattern: "^[a-zA-Z0-9_-]+$"
+    ConstraintDescription: "Stage name can only contain letters, numbers, hyphens, and underscores"
+
+  MethodsDependencyVersion:
+    Type: String
+    Default: v1
+    Description: "Change this value when API methods change so a new deployment is created"
+
+Conditions:
+  IsCiBuild: !Not [!Equals [!Ref CiSuffix, ""]]
+  IsNotCiBuild: !Not [!Condition IsCiBuild]
 
 Resources:
-  S3BucketNestedStack:
-    Type: AWS::CloudFormation::Stack
-    DeletionPolicy: Delete
-    UpdateReplacePolicy: Delete
+  # ---------------------------------------------------------------------------
+  # CI path: create the REST API, a MOCK method, then deploy and stage them.
+  # ---------------------------------------------------------------------------
+  CiRestApi:
+    Type: AWS::ApiGateway::RestApi
+    Condition: IsCiBuild
     Metadata:
       com.aws.cloudformation.Context:
-        why: "Invokes the nested S3 bucket CloudFormation template to create a versioned, encrypted S3 bucket with public access blocking and optional logging/website configuration"
-        must:
-          - "Nested template must be accessible at the specified S3 location"
-          - "IAM principal must have s3:GetObject permission on the template S3 bucket"
-          - "CloudFormation service must have permission to assume the required IAM role for S3 and KMS operations"
+        why: "CI-only REST API that the pipeline creates so the deployment and stage have an API to attach to. Not created for non-CI deployments."
     Properties:
-      TemplateURL: !Sub https://${NestedStacksS3BucketName}.s3.us-east-1.amazonaws.com/cfn-nested-aws-s3-bucket/template.yaml
-      Parameters:
-        ProjectName: !Ref ProjectName
-        BucketBaseName: !Ref BucketBaseName
-        KmsKey: !Ref KmsKey
-        EnableBucketKey: !Ref EnableBucketKey
-        Environment: !Ref Environment
-        CiSuffix: !Ref CiSuffix
-      Tags:
-        - Key: ManagedBy
-          Value: RootStack
-        - Key: NestedStackPurpose
-          Value: S3BucketCreation
+      Name: !Sub "${AWS::StackName}-api"
+      Description: "CI test REST API"
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  CiRestApiMethod:
+    Type: AWS::ApiGateway::Method
+    Condition: IsCiBuild
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: "Gives the CI REST API a GET method on its root resource, backed by a MOCK integration that returns 200. API Gateway rejects a deployment of an API that has no methods."
+        must:
+          - "Must be created before CiRestApiDeployment; the deployment's DependsOn enforces this"
+    Properties:
+      RestApiId: !Ref CiRestApi
+      ResourceId: !GetAtt CiRestApi.RootResourceId
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: "200"
+      MethodResponses:
+        - StatusCode: "200"
+
+  CiRestApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    Condition: IsCiBuild
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: "Snapshots the CI REST API's methods so the CI stage can serve them. Its description includes MethodsDependencyVersion, so changing that value creates a new deployment."
+        must:
+          - "Must not be created before CiRestApiMethod exists, or API Gateway rejects it because the API has no methods"
+    DependsOn:
+      - CiRestApiMethod
+    Properties:
+      RestApiId: !Ref CiRestApi
+      Description: !Sub "Deployment ${MethodsDependencyVersion}"
+
+  CiRestApiStage:
+    Type: AWS::ApiGateway::Stage
+    Condition: IsCiBuild
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: "Stage on the CI REST API that serves the CI deployment, with X-Ray tracing enabled. The stage name comes from StageName."
+    Properties:
+      RestApiId: !Ref CiRestApi
+      DeploymentId: !Ref CiRestApiDeployment
+      StageName: !Ref StageName
+      TracingEnabled: true
+
+  # ---------------------------------------------------------------------------
+  # Non-CI path: deploy and stage onto the existing REST API (RestApiId).
+  # ---------------------------------------------------------------------------
+  RestApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    Condition: IsNotCiBuild
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: "Snapshots the methods of an existing REST API (RestApiId) so its stage can serve them. Its description includes MethodsDependencyVersion, so changing that value creates a new deployment."
+        must:
+          - "RestApiId must reference an existing REST API that already has at least one method, or API Gateway rejects the deployment"
+    Properties:
+      RestApiId: !Ref RestApiId
+      Description: !Sub "Deployment ${MethodsDependencyVersion}"
+
+  RestApiStage:
+    Type: AWS::ApiGateway::Stage
+    Condition: IsNotCiBuild
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: "Stage on the existing REST API (RestApiId) that serves the deployment, with X-Ray tracing enabled. The stage name comes from StageName."
+    Properties:
+      RestApiId: !Ref RestApiId
+      DeploymentId: !Ref RestApiDeployment
+      StageName: !Ref StageName
+      TracingEnabled: true
 
 Outputs:
-  NestedStackId:
-    Description: "ID of the nested stack"
-    Value: !Ref S3BucketNestedStack
+  RestApiId:
+    Description: "ID of the REST API that was deployed to"
+    Value: !If [IsCiBuild, !Ref CiRestApi, !Ref RestApiId]
 
-  S3BucketName:
-    Description: "Name of the S3 bucket created by the nested stack"
-    Value: !GetAtt S3BucketNestedStack.Outputs.S3BucketName
+  DeploymentId:
+    Description: "ID of the API Gateway deployment"
+    Value: !If [IsCiBuild, !Ref CiRestApiDeployment, !Ref RestApiDeployment]
 
-  S3BucketArn:
-    Description: "ARN of the S3 bucket created by the nested stack"
-    Value: !GetAtt S3BucketNestedStack.Outputs.S3BucketArn
+  StageName:
+    Description: "Name of the API Gateway stage"
+    Value: !If [IsCiBuild, !Ref CiRestApiStage, !Ref RestApiStage]
+
+  InvokeUrl:
+    Description: "Invoke URL of the API Gateway stage"
+    Value: !If
+      - IsCiBuild
+      - !Sub "https://${CiRestApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}"
+      - !Sub "https://${RestApiId}.execute-api.${AWS::Region}.amazonaws.com/${StageName}"

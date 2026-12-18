@@ -3,18 +3,18 @@ description: CI Build Workflow for API Deployment Stage run by {{ github.actor }
 
 on:
   workflow_dispatch:
-  # push:
-  #   branches:
-  #     - main
-  #     - feature/**
-  #     - bug/**
-  #   paths:
-  #     - 'cloudformation/**'
-  #     - .github/workflows/ci.yaml
-  # pull_request:
-  #   branches: [main]
-  #   paths:
-  #     - 'cloudformation/**'
+  push:
+    branches:
+      - main
+      - feature/**
+      - bug/**
+    paths:
+      - 'cloudformation/**'
+      - .github/workflows/ci.yaml
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cloudformation/**'
 
 permissions:
   actions: write
