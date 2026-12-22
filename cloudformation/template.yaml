@@ -22,6 +22,7 @@ Metadata:
           default: "Stage Configuration"
         Parameters:
           - StageName
+          - StageDescription
           - MethodsDependencyVersion
     ParameterLabels:
       ProjectName:
@@ -34,6 +35,8 @@ Metadata:
         default: "REST API ID"
       StageName:
         default: "Stage Name"
+      StageDescription:
+        default: "Stage Description"
       MethodsDependencyVersion:
         default: "Methods Dependency Version"
 
@@ -70,6 +73,12 @@ Parameters:
     MaxLength: 128
     AllowedPattern: "^[a-zA-Z0-9_-]+$"
     ConstraintDescription: "Stage name can only contain letters, numbers, hyphens, and underscores"
+
+  StageDescription:
+    Type: String
+    Default: ""
+    MaxLength: 256
+    Description: "Optional description for the API Gateway stage(s)"
 
   MethodsDependencyVersion:
     Type: String
@@ -143,6 +152,7 @@ Resources:
       RestApiId: !Ref CiRestApi
       DeploymentId: !Ref CiRestApiDeployment
       StageName: !Ref StageName
+      Description: !Ref StageDescription
       TracingEnabled: true
       Tags:
         - Key: ProjectName
@@ -175,6 +185,7 @@ Resources:
       RestApiId: !Ref RestApiId
       DeploymentId: !Ref RestApiDeployment
       StageName: !Ref StageName
+      Description: !Ref StageDescription
       TracingEnabled: true
       Tags:
         - Key: ProjectName

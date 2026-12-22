@@ -1,7 +1,7 @@
 # CloudFormation Nested Stack Template : API Gateway Rest API Stage
 
 <!-- Row 1: Status - Most Important -->
-[![Release](https://img.shields.io/github/v/release/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage?label=Release)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/releases)&nbsp;[![Release Workflow](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/actions/workflows/ci.yaml/badge.svg)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/actions/workflows/release.yaml)&nbsp;[![Issues](https://img.shields.io/github/issues/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/issues)&nbsp;[![Last Commit](https://img.shields.io/github/last-commit/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/commits)
+[![Release](https://img.shields.io/github/v/release/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage?label=Release)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/releases)&nbsp;[![Release Workflow](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/actions/workflows/ci.yaml/badge.svg)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/actions/workflows/ci.yaml)&nbsp;[![Issues](https://img.shields.io/github/issues/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/issues)&nbsp;[![Last Commit](https://img.shields.io/github/last-commit/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/commits)
 
 <!-- Row 2: Code Quality -->
 [![Top Language](https://img.shields.io/badge/Languages-YAML-blue)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage)&nbsp;[![Commits](https://img.shields.io/github/commit-activity/t/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage)](https://github.com/subhamay-bhattacharyya-cfn/cfn-nested-aws-api-gateway-deployment-stage/commits)
@@ -17,233 +17,117 @@
 
 ---
 
-This repository contains nested CloudFormation templates for deploying S3 buckets with security best practices and optional policy enforcement.
+This repository contains a CloudFormation template that creates an API Gateway **deployment** and **stage**. It runs in one of two modes, chosen by the `CiSuffix` parameter:
+
+- **Normal mode** (`CiSuffix` empty): deploys and stages an **existing** REST API, identified by `RestApiId`.
+- **CI mode** (`CiSuffix` set): creates its own REST API, a MOCK GET method, a deployment, and a stage, so a pipeline can test the template end to end.
 
 ## Overview
 
-This is a **nested stack template** designed to be invoked from a parent/root CloudFormation stack. Templates are stored in this repository and should be uploaded to an S3 bucket for reference by parent stacks.
+The template is a standalone stack, not a nested template. Deploy it with `aws cloudformation deploy` (or your pipeline), and it outputs the stage's invoke URL.
 
-## Template Files
+## Template File
 
-### CloudFormation Templates
-
-- **`templates/s3-bucket.yaml`** — Nested template for S3 bucket creation (versioning, public access blocking)
-- **`templates/s3-bucket-policy.yaml`** — Optional nested template for S3 bucket policy (encryption enforcement, secure transport)
+- **`cloudformation/template.yaml`**: the deployment and stage template.
 
 ### Parameter Files
 
-- **`parameters/parameters.json`** — Parameter values for development environment
+- **`cloudformation/parameters.json`**: parameter values used by the pipeline (see [Parameters](#parameters)).
+- **`cloudformation/stack-config.json`**: stack name, template file, and parameter file used by the CI workflow.
 
-## Template Features
+## Resources
 
-### S3 Bucket Template (s3-bucket.yaml)
+| Resource | Created when | Purpose |
+| ---------- | -------------- | --------- |
+| `CiRestApi` (`AWS::ApiGateway::RestApi`) | CI mode | REST API for CI tests |
+| `CiRestApiMethod` (`AWS::ApiGateway::Method`) | CI mode | GET method on the root resource with a MOCK integration that returns 200 |
+| `CiRestApiDeployment` (`AWS::ApiGateway::Deployment`) | CI mode | Deployment of the CI API; depends on `CiRestApiMethod` |
+| `CiRestApiStage` (`AWS::ApiGateway::Stage`) | CI mode | Stage on the CI API, with X-Ray tracing and tags |
+| `RestApiDeployment` (`AWS::ApiGateway::Deployment`) | Normal mode | Deployment of the existing API `RestApiId` |
+| `RestApiStage` (`AWS::ApiGateway::Stage`) | Normal mode | Stage on the existing API, with X-Ray tracing and tags |
 
-- ✅ Versioning enabled by default
-- ✅ Public Access Blocking
-- ✅ Smart bucket naming (project prefix, account ID, environment, region)
-- ✅ Optional CI suffix support
-
-### S3 Bucket Policy Template (s3-bucket-policy.yaml)
-
-- ✅ Encryption enforcement on uploads
-- ✅ Secure transport enforcement (HTTPS only)
-- ✅ Optional/conditional policy rules
+Both stages enable X-Ray tracing and are tagged with `ProjectName` and `Environment`. Deployments cannot be tagged (`AWS::ApiGateway::Deployment` has no `Tags` property).
 
 ## Parameters
 
-### S3 Bucket Parameters
-
 | Parameter | Type | Default | Description |
 | ----------- | ------ | --------- | ------------- |
-| `ProjectName` | String | — | Project name to use as bucket prefix (required) |
-| `BucketBaseName` | String | `cfn-bucket` | Base name for S3 bucket |
-| `environment` | String | `devl` | Deployment environment (devl, stag, prod) |
-| `CiSuffix` | String | `""` | Optional CI suffix to append to bucket name |
+| `ProjectName` | String | `cfn-nested` | Project name, used in stage tags. Lowercase letters, numbers, and hyphens; up to 20 characters. |
+| `Environment` | String | `devl` | Deployment environment, used in stage tags |
+| `CiSuffix` | String | `""` | When set, runs in CI mode and creates the REST API. Leave empty for normal mode. |
+| `RestApiId` | String | `""` | ID of the existing REST API. **Required in normal mode**; ignored in CI mode. |
+| `StageName` | String | `prod` | Stage name. Letters, numbers, hyphens, and underscores; up to 128 characters. |
+| `StageDescription` | String | `""` | Optional stage description; up to 256 characters. |
+| `MethodsDependencyVersion` | String | `v1` | Change this value when API methods change, so a new deployment is created |
 
-### S3 Bucket Policy Parameters
-
-**Generic (Standalone) Mode:**
-
-| Parameter | Type | Description |
-| ----------- | ------ | ------------- |
-| `BucketName` | String | Direct bucket name (use for any bucket) |
-
-**Integrated Mode (with bucket template):**
-
-| Parameter | Type | Default | Description |
-| ----------- | ------ | --------- | ------------- |
-| `ProjectName` | String | — | Project name (must match bucket template) |
-| `BucketBaseName` | String | `cfn-bucket` | Base name (must match bucket template) |
-| `environment` | String | `devl` | Environment (must match bucket template) |
-| `CiSuffix` | String | `""` | CI suffix (must match bucket template) |
-
-**Usage:** If `BucketName` is provided (non-empty), it takes precedence. Otherwise, the bucket name is constructed from ProjectName/BucketBaseName/environment/CiSuffix.
+CloudFormation cannot make `RestApiId` required only in normal mode, so a normal-mode deploy without it fails at the API call rather than at validation.
 
 ## Outputs
 
-### S3 Bucket Template Outputs
-
-- `S3BucketName` — S3 bucket name
-- `S3BucketArn` — S3 bucket ARN
-
-### S3 Bucket Policy Template Outputs
-
-- `BucketName` — Bucket name with policy applied
-- `PolicyStatus` — Policy application status (Applied)
+- `RestApiId` — ID of the REST API deployed to (the CI-created API in CI mode)
+- `DeploymentId` — ID of the deployment
+- `StageName` — Name of the stage
+- `InvokeUrl` — Invoke URL of the stage, `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>`
 
 ## Usage
 
-### 1. Upload Templates to S3
+### Normal Mode: Deploy to an Existing REST API
+
+The existing API must already have at least one method, or API Gateway rejects the deployment.
 
 ```bash
-aws s3 cp templates/s3-bucket.yaml s3://your-cfn-bucket/templates/s3-bucket.yaml
-aws s3 cp templates/s3-bucket-policy.yaml s3://your-cfn-bucket/templates/s3-bucket-policy.yaml
+aws cloudformation deploy \
+  --template-file cloudformation/template.yaml \
+  --stack-name cfn-nested-api-stage-devl \
+  --parameter-overrides \
+    RestApiId=abc123xyz \
+    ProjectName=cfn-nested \
+    Environment=devl \
+    StageName=prod \
+    StageDescription="Production stage" \
+  --region us-east-1
 ```
 
-### 2. Reference from Parent Stack
+### CI Mode: Create and Stage a Test REST API
 
-In your parent/root CloudFormation template:
-
-```yaml
-S3BucketNestedStack:
-  Type: AWS::CloudFormation::Stack
-  Properties:
-    TemplateURL: https://s3.amazonaws.com/your-cfn-bucket/templates/s3-bucket.yaml
-    Parameters:
-      ProjectName: !Ref ProjectName
-      BucketBaseName: cfn-bucket
-      environment: !Ref Environment
-      CiSuffix: !Ref CiSuffix
-    Tags:
-      - Key: Environment
-        Value: !Ref Environment
-
-S3PolicyNestedStack:
-  Type: AWS::CloudFormation::Stack
-  DependsOn: S3BucketNestedStack
-  Properties:
-    TemplateURL: https://s3.amazonaws.com/your-cfn-bucket/templates/s3-bucket-policy.yaml
-    Parameters:
-      BucketName: !GetAtt S3BucketNestedStack.Outputs.S3BucketName
-      ProjectName: ""
-      BucketBaseName: cfn-bucket
-      environment: !Ref Environment
-      CiSuffix: !Ref CiSuffix
-    Tags:
-      - Key: Environment
-        Value: !Ref Environment
-
-Outputs:
-  BucketName:
-    Value: !GetAtt S3BucketNestedStack.Outputs.S3BucketName
-  BucketArn:
-    Value: !GetAtt S3BucketNestedStack.Outputs.S3BucketArn
-```
-
-### 3. Deploy Using AWS CLI
-
-#### Option A: Deploy Bucket Only
+Set `CiSuffix` to a non-empty value. `RestApiId` is ignored.
 
 ```bash
-# Development (without CI prefix)
-aws cloudformation create-stack \
-  --stack-name cfn-s3-bucket-dev \
-  --template-body file://templates/s3-bucket.yaml \
-  --parameters file://parameters/dev.json
-
-# Staging (without CI prefix)
-aws cloudformation create-stack \
-  --stack-name cfn-s3-bucket-stag \
-  --template-body file://templates/s3-bucket.yaml \
-  --parameters file://parameters/staging.json
-
-# Production (without CI prefix)
-aws cloudformation create-stack \
-  --stack-name cfn-s3-bucket-prod \
-  --template-body file://templates/s3-bucket.yaml \
-  --parameters file://parameters/prod.json
+aws cloudformation deploy \
+  --template-file cloudformation/template.yaml \
+  --stack-name cfn-nested-api-stage-ci \
+  --parameter-overrides \
+    CiSuffix=$CI_PIPELINE_ID \
+    ProjectName=cfn-nested \
+    Environment=devl \
+    StageName=ci \
+  --region us-east-1
 ```
 
-#### Option B: Deploy Bucket + Policy (Recommended)
+### Reading the Invoke URL
 
 ```bash
-# Deploy bucket first
-aws cloudformation create-stack \
-  --stack-name cfn-s3-bucket-dev \
-  --template-body file://templates/s3-bucket.yaml \
-  --parameters file://parameters/dev.json
-
-# Wait for bucket to be created
-aws cloudformation wait stack-create-complete --stack-name cfn-s3-bucket-dev
-
-# Get the bucket name from stack outputs
-BUCKET_NAME=$(aws cloudformation describe-stacks \
-  --stack-name cfn-s3-bucket-dev \
-  --query 'Stacks[0].Outputs[?OutputKey==`S3BucketName`].OutputValue' \
-  --output text)
-
-#### Using Integrated Mode (with bucket template parameters)
-
-```bash
-aws cloudformation create-stack \
-  --stack-name cfn-s3-policy-dev \
-  --template-body file://templates/s3-bucket-policy.yaml \
-  --parameters file://parameters/policy-dev.json
+aws cloudformation describe-stacks \
+  --stack-name cfn-nested-api-stage-ci \
+  --query 'Stacks[0].Outputs[?OutputKey==`InvokeUrl`].OutputValue' \
+  --output text
 ```
 
-#### Using Generic Mode (standalone with direct bucket name)
+## CI Pipeline
 
-```bash
-aws cloudformation create-stack \
-  --stack-name cfn-s3-policy-dev \
-  --template-body file://templates/s3-bucket-policy.yaml \
-  --parameters \
-    ParameterKey=BucketName,ParameterValue=my-existing-bucket \
-    ParameterKey=ProjectName,ParameterValue=""
-```
+`.github/workflows/ci.yaml` calls a reusable workflow that deploys the file named in `cloudformation/stack-config.json`, using the parameters in `cloudformation/parameters.json`. Keep those files in sync with the template:
 
-#### Option C: Deploy with CI Suffix
-
-```bash
-# Development with CI suffix (e.g., for GitLab CI)
-aws cloudformation create-stack \
-  --stack-name cfn-s3-bucket-dev-ci \
-  --template-body file://templates/s3-bucket.yaml \
-  --parameters \
-    ParameterKey=ProjectName,ParameterValue=myproject \
-    ParameterKey=BucketBaseName,ParameterValue=cfn-bucket \
-    ParameterKey=environment,ParameterValue=devl \
-    ParameterKey=CiSuffix,ParameterValue=$CI_PIPELINE_ID
-```
-
-## Bucket Naming Convention
-
-The templates generate bucket names using the following pattern:
-
-**Without CI Suffix:**
-
-```bash
-{ProjectName}-{BucketBaseName}-{AccountId}-{Environment}-{Region}
-```
-
-Example: `myproject-cfn-bucket-123456789012-devl-us-east-1`
-
-**With CI Suffix:**
-
-```bash
-{ProjectName}-{BucketBaseName}-{AccountId}-{Environment}-{Region}-{CiSuffix}
-```
-
-Example: `myproject-cfn-bucket-123456789012-devl-us-east-1-pipeline-12345`
+- `parameters.json` currently sets `ProjectName`, `Environment`, and `CiSuffix`. It does not set `RestApiId`, so a normal-mode deploy through it fails. Set `CiSuffix` to a non-empty value in CI, or add a `RestApiId` value for normal mode.
+- Parameters not listed in `parameters.json` use their defaults.
 
 ## Best Practices Implemented
 
-- ✅ Versioning enabled by default
-- ✅ Public access blocked by default
-- ✅ Smart bucket naming with project prefix, account ID, environment, and region
-- ✅ Optional CI suffix support for unique deployments
-- ✅ Optional policy enforcement (encryption and secure transport)
-- ✅ Export values for cross-stack references
+- ✅ Stages enable X-Ray tracing
+- ✅ Stages are tagged with project name and environment
+- ✅ Deployment and stage in both modes, chosen with a single `CiSuffix` condition
+- ✅ CI mode creates its own API, so tests don't depend on a shared API
+- ✅ Deployment waits for the method in CI mode (`DependsOn`), so API Gateway doesn't reject an API with no methods
+- ✅ Resources document their purpose and constraints in `Metadata`
 
 ## License
 
