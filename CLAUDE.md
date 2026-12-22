@@ -4,263 +4,193 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-This is a **CloudFormation template repository** that provides reusable nested stack templates for deploying S3 buckets with security best practices. Templates follow the nested stack pattern and are designed to be referenced by parent CloudFormation stacks.
+This is a **CloudFormation template repository** with one stack template that creates an API Gateway **deployment** and **stage**. It runs in one of two modes, chosen by the `CiSuffix` parameter:
+
+- **Normal mode** (`CiSuffix` empty): deploys and stages an **existing** REST API, identified by `RestApiId`.
+- **CI mode** (`CiSuffix` set): creates its own REST API, a GET MOCK method, a deployment, and a stage, so a pipeline can test the template end to end.
 
 **Key characteristics:**
 
-- Nested CloudFormation templates (referenced via `TemplateURL`)
-- Parameterized bucket naming with account ID, environment, and region
-- S3 security defaults: versioning enabled, public access blocked
-- Optional S3 bucket policy enforcement (encryption, secure transport)
-- Automated semantic versioning and releases
+- A standalone stack template (not nested; no `TemplateURL`)
+- Stages enable X-Ray tracing and are tagged with `ProjectName` and `Environment`
+- Deployments cannot be tagged (`AWS::ApiGateway::Deployment` has no `Tags` property)
+- Architecture-relevant resources document their purpose in `Metadata.com.aws.cloudformation.Context`
+- Conventional commit messages; releases are driven from `main` by the CI workflow
 - AWS OIDC authentication for CI/CD deployments
 
 ## Project Structure
 
 ```text
-templates/
-├── s3-bucket.yaml                # Nested template: S3 bucket creation
-└── s3-bucket-policy.yaml         # Nested template: S3 bucket policy
-
-parameters/
-├── dev.json                       # Parameters for development environment
-├── staging.json                   # Parameters for staging environment
-├── prod.json                      # Parameters for production environment
-├── policy-dev.json                # Bucket policy parameters (development)
-├── policy-staging.json            # Bucket policy parameters (staging)
-└── policy-prod.json               # Bucket policy parameters (production)
+cloudformation/
+├── template.yaml                 # The stack template: API Gateway deployment and stage
+├── parameters.json               # Parameter values used by the CI pipeline
+└── stack-config.json             # Stack name, template file, and parameter file for CI
 
 .github/workflows/
-├── ci.yaml                        # Validates, deploys, and cleans up templates
-├── release.yaml                   # Semantic release on push to main
-└── create-branch.yaml             # Auto-create feature branches from issues
+├── ci.yaml                       # Loads stack config and calls the reusable CI build workflow
+├── setup-environments.yaml       # Sets up AWS environments (manual)
+├── notify.yaml                   # Slack notification on new PRs and issues
+├── claude.yaml                   # Claude Code triggered from issue and PR comments
+├── claude-code-review.yaml       # Claude Code review on pull requests
+└── create-branch.yaml            # Auto-create feature branches from issues
 
-scripts/plugins/
-├── release.config.js              # Semantic-release configuration
-└── (other release plugins)        # Custom commit analysis, notes generation
-
-.claude/
-├── settings.json                  # Claude Code workspace settings
-└── settings.local.json            # Local overrides
-
-.devcontainer/
-└── devcontainer.json              # Dev container setup (Node.js 20)
-
-package.json                       # Dependencies: semantic-release, commitizen
-README.md                          # Template documentation and usage examples
+.claude/                          # Claude Code workspace settings and skills
+.devcontainer/devcontainer.json   # Dev container setup
+.env/environments.yaml            # Maps environments (ci, devl) to the AWS-CFN-TEMPLATES target and lists regions (us-east-1)
+CHANGELOG.md                      # Generated changelog
+README.md                         # Template documentation and usage examples
 ```
 
 ## Development Commands
 
-### Install dependencies
+### Lint the template
 
 ```bash
-npm ci
+cfn-lint cloudformation/template.yaml
 ```
 
-### Trigger semantic release (usually automatic on main)
+### Validate the template with AWS
 
 ```bash
-npm run release
+aws cloudformation validate-template \
+  --template-body file://cloudformation/template.yaml \
+  --region us-east-1
 ```
 
-### Commit with conventional commit format
+### Deploy manually
 
 ```bash
-npx cz commit
+# Normal mode: stage an existing REST API
+aws cloudformation deploy \
+  --template-file cloudformation/template.yaml \
+  --stack-name cfn-nested-api-stage-devl \
+  --parameter-overrides RestApiId=<api-id> ProjectName=cfn-nested Environment=devl StageName=prod \
+  --region us-east-1
+
+# CI mode: create and stage a test REST API
+aws cloudformation deploy \
+  --template-file cloudformation/template.yaml \
+  --stack-name cfn-nested-api-stage-ci \
+  --parameter-overrides CiSuffix=<suffix> ProjectName=cfn-nested Environment=devl StageName=ci \
+  --region us-east-1
 ```
 
-Select `feat`, `fix`, or `chore` type. Only `feat` and `fix` trigger releases.
+## Template Reference
 
-## Key Architecture Concepts
+### Parameters
 
-### Nested Stack Pattern
+| Parameter | Default | Purpose |
+| ----------- | --------- | --------- |
+| `ProjectName` | `cfn-nested` | Used in stage tags. Lowercase letters, numbers, hyphens; max 20 characters. |
+| `Environment` | `devl` | Used in stage tags |
+| `CiSuffix` | `""` | When non-empty, runs CI mode. Drives the `IsCiBuild` condition. |
+| `RestApiId` | `""` | Existing REST API ID. Required in normal mode; ignored in CI mode. |
+| `StageName` | `prod` | Stage name. Letters, numbers, hyphens, underscores; max 128 characters. |
+| `StageDescription` | `""` | Optional stage description; max 256 characters. |
+| `MethodsDependencyVersion` | `v1` | Change when API methods change to force a new deployment |
 
-This repo provides **nested stack templates** — templates that are referenced from parent/root CloudFormation stacks via `TemplateURL`. The templates are self-contained and export outputs for cross-stack references.
+CloudFormation cannot make `RestApiId` required only in normal mode. A normal-mode deploy without it fails at the API call, not at validation.
 
-- **Parent stack** calls: `AWS::CloudFormation::Stack` with `TemplateURL` pointing to S3
-- **Nested templates** output values via `Outputs` section with `Export`
-- Parent retrieves outputs via `!GetAtt NestedStack.Outputs.OutputKey`
+### Conditions
 
-### Bucket Naming Convention
+- `IsCiBuild`: `CiSuffix` is not empty
+- `IsNotCiBuild`: the negation of `IsCiBuild`
 
-Bucket names follow a deterministic pattern driven by parameters:
+### Resources
 
-```bash
-{ProjectName}-{BucketBaseName}-{AccountId}-{Environment}-{Region}[-{CiSuffix}]
-```
+**CI path (`IsCiBuild`):**
 
-Example: `myproject-cfn-bucket-123456789012-devl-us-east-1`
+- `CiRestApi` (`AWS::ApiGateway::RestApi`): regional REST API
+- `CiRestApiMethod` (`AWS::ApiGateway::Method`): GET on the root resource, MOCK integration returning 200
+- `CiRestApiDeployment` (`AWS::ApiGateway::Deployment`): `DependsOn: CiRestApiMethod`
+- `CiRestApiStage` (`AWS::ApiGateway::Stage`): X-Ray tracing and tags
 
-This ensures:
+**Normal path (`IsNotCiBuild`):**
 
-- Uniqueness across AWS accounts and regions
-- Environment isolation
-- Consistent naming for infrastructure automation
+- `RestApiDeployment` (`AWS::ApiGateway::Deployment`): deployment of `RestApiId`
+- `RestApiStage` (`AWS::ApiGateway::Stage`): X-Ray tracing and tags
 
-### Parameter-Driven Configuration
+### Outputs
 
-Both templates accept parameters to support:
+- `RestApiId`: the API deployed to (the CI-created API in CI mode)
+- `DeploymentId`: the deployment
+- `StageName`: the stage name
+- `InvokeUrl`: `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>`
 
-- **Standalone mode**: Direct bucket name provided
-- **Integrated mode**: Bucket name constructed from project/environment parameters
+Each output uses `!If [IsCiBuild, ...]` to pick the CI or normal resource.
 
-The `s3-bucket-policy.yaml` template checks if `BucketName` is provided; if not, it constructs the name using the same parameters as the bucket template.
+## Key Constraints
 
-## Key Files to Understand
+- **API Gateway rejects deployments of APIs with no methods.** In CI mode, `CiRestApiDeployment` must `DependsOn` `CiRestApiMethod`. Do not remove it.
+- **Normal mode requires an existing API with at least one method.** Otherwise the deployment fails.
+- **`DependsOn` cannot point at a conditional resource that isn't created.** cfn-lint reports this as E3005. Each path therefore has its own deployment and stage, under the same condition as their dependencies.
+- **`MethodsDependencyVersion` only changes the deployment description.** It forces a new deployment when methods change; it does not order resources.
 
-### `templates/s3-bucket.yaml`
+## Metadata Requirements
 
-**Purpose:** Creates an S3 bucket with security defaults
+Resources of architecture relevance need `Metadata.com.aws.cloudformation.Context`. Each entry has:
 
-**Key inputs:**
+- `why`: the resource's purpose or design rationale
+- `must` (optional list): constraints whose violation breaks the system
 
-- `ProjectName` (required): Project prefix
-- `BucketBaseName` (default: `cfn-bucket`): Base name component
-- `environment`: Environment label (devl, stag, prod)
-- `CiSuffix`: Optional suffix for CI/CD unique deployments
+Every RestApi, Method, Deployment, and Stage resource has this block. `cfn-lint` reports resources that are missing it.
 
-**Key outputs:**
+## Parameter Interface
 
-- `S3BucketName`: Bucket name (exported for parent stack)
-- `S3BucketArn`: Bucket ARN
+The `AWS::CloudFormation::Interface` section groups parameters for the console:
 
-**Features:**
+- **Common Configuration:** `ProjectName`, `Environment`
+- **CI Configuration:** `CiSuffix`
+- **REST API Configuration:** `RestApiId`
+- **Stage Configuration:** `StageName`, `StageDescription`, `MethodsDependencyVersion`
 
-- Versioning enabled by default
-- Public access blocking enabled (all 4 options)
-- Conditional naming: different bucket name with/without CI suffix
+Every parameter needs an entry in `ParameterGroups` and `ParameterLabels`.
 
-### `templates/s3-bucket-policy.yaml`
-
-**Purpose:** Applies an optional S3 bucket policy for encryption and transport security
-
-**Key inputs:** Same as bucket template, plus `BucketName` (standalone mode)
-
-**Behavior:**
-
-- If `BucketName` provided (non-empty), use it directly
-- Otherwise, construct name from ProjectName/BucketBaseName/environment/CiSuffix
-- Enforces S3 encryption on PutObject
-- Enforces HTTPS-only transport
+## CI Pipeline
 
 ### `.github/workflows/ci.yaml`
 
-**Triggered on:**
-
-- Manual workflow_dispatch (anytime)
-- Pull requests (any branch)
-- Pushes to `feature/**` and `bug/**` branches
-
-**Path filter:** Only runs if changes to `templates/`, `parameters/`, or `.github/workflows/ci.yaml`
-
-**Phases:**
-
-1. **Validation:** `aws cloudformation validate-template` on both templates
-2. **Deployment:** Creates CloudFormation stacks in CI environment
-3. **Cleanup:** Destroys stacks (policy stack first, then bucket) for ephemeral testing
-
-**Environment setup:**
-
-- Reads config from GitHub environment variables: `AWS_REGION`, `AWS_ACCOUNT_ID`, `OIDC_ROLE_NAME`, `CFN_TEMPLATES_S3_BUCKET`
-- Uses AWS OIDC for keyless authentication via `aws-actions/configure-aws-credentials`
-- Requires GitHub environment `ci` with OIDC trust configured
-
-### `.github/workflows/release.yaml`
-
-**Triggered:** On push to main
+**Triggered on:** `workflow_dispatch`. The push and pull request triggers are commented out.
 
 **Process:**
 
-1. Analyze commits (conventional format: `feat:`, `fix:`, `BREAKING CHANGE:`)
-2. Generate release notes
-3. Update CHANGELOG.md
-4. Create GitHub release and tag
-5. Commit version bump
+1. `load-config` reads `cloudformation/stack-config.json` and writes the stack name, template file, and parameter file to the job summary.
+2. `ci-build` calls the reusable workflow `subhamay-bhattacharyya-gha/cfn-ci-build-reusable-wf` with environment `ci`, the stack name, the template file, and the parameter file.
+3. On `main` only: `generate-changelog` runs git-cliff and commits `CHANGELOG.md`, and `create-release` creates a release.
 
-**Release rules:**
+**Known gaps:**
 
-- `feat:` → MINOR bump (0.1.0 → 0.2.0)
-- `fix:` → PATCH bump (0.1.0 → 0.1.1)
-- `BREAKING CHANGE:` → MAJOR bump (0.1.0 → 1.0.0)
-- Other commits → no release
+- The workflow references `cliff.toml`, which is not in the repository. The changelog job will fail until it is added.
+- `stack-config.json` has a placeholder stack name (`github-repo-template-stack`).
+- `parameters.json` has `ProjectName`, `Environment`, and `CiSuffix`, but not `RestApiId`. A normal-mode deploy through it fails.
 
-## Testing & Validation
+### Environment Setup
 
-**Manual template validation:**
+- GitHub environment `ci` provides the AWS settings. It needs OIDC trust configured.
+- Uses AWS OIDC for keyless authentication via the reusable workflow.
 
-```bash
-aws cloudformation validate-template --template-body file://templates/s3-bucket.yaml
-aws cloudformation validate-template --template-body file://templates/s3-bucket-policy.yaml
-```
+## Editing the Template
 
-**Manual stack deployment:**
+1. Edit `cloudformation/template.yaml`.
+2. Keep both paths in sync when a resource or parameter changes. Check each `Condition:` and each `!If`.
+3. Add or update `Metadata.com.aws.cloudformation.Context` on any RestApi, Method, Deployment, or Stage.
+4. Add new parameters to `ParameterGroups` and `ParameterLabels`.
+5. Run `cfn-lint cloudformation/template.yaml`, then `aws cloudformation validate-template`.
+6. Update `cloudformation/parameters.json` if a parameter is added or renamed.
+7. Update `README.md` to match.
+8. Commit with a conventional commit message, for example `feat: add StageDescription parameter`.
 
-```bash
-# Deploy bucket to dev environment
-aws cloudformation deploy \
-  --template-file templates/s3-bucket.yaml \
-  --stack-name my-stack-dev \
-  --parameter-overrides file://parameters/dev.json \
-  --region us-east-1
+## Commit Conventions
 
-# Deploy policy after bucket is created
-aws cloudformation deploy \
-  --template-file templates/s3-bucket-policy.yaml \
-  --stack-name my-policy-dev \
-  --parameter-overrides file://parameters/policy-dev.json \
-  --region us-east-1
-```
+Use conventional commit messages:
 
-The CI workflow (ci.yaml) runs this full cycle automatically on PR, then cleans up.
+- `feat: ...`: new behavior, minor version bump on release
+- `fix: ...`: bug fix, patch version bump on release
+- `chore: ...`: maintenance, no release
+- `docs: ...`: documentation only, no release
 
-## AWS Credentials & Environment Variables
-
-**GitHub environment variables required in `ci` environment:**
-
-- `AWS_REGION`: CloudFormation deployment region
-- `AWS_ACCOUNT_ID`: AWS account to deploy into
-- `OIDC_ROLE_NAME`: IAM role name for OIDC trust (uses `arn:aws:iam::{ACCOUNT_ID}:role/{ROLE_NAME}`)
-- `CFN_TEMPLATES_S3_BUCKET`: S3 bucket where templates are stored
-
-**OIDC setup:** The CI workflow uses AWS OIDC for keyless auth. The GitHub OIDC provider must trust the specified role.
-
-## Conventional Commits & Release Flow
-
-This repo enforces conventional commits to drive semantic versioning:
-
-```bash
-npx cz commit
-```
-
-Commit types:
-
-- `feat: add support for X` → triggers MINOR release
-- `fix: correct behavior of Y` → triggers PATCH release
-- `chore: update deps` → no release
-- `docs: clarify README` → no release
-
-Only commits to `main` trigger releases. Feature branches use this format but releases happen on merge to main.
-
-## When Modifying Templates
-
-1. **Edit the template YAML** in `templates/`
-2. **Update parameter files** in `parameters/` if new parameters added
-3. **Test locally** with `aws cloudformation validate-template`
-4. **Create a PR** with conventional commit message (e.g., `feat: add encryption key parameter`)
-5. **CI validates and deploys** to dev environment automatically
-6. **Merge to main** → release workflow creates version tag and GitHub release
-
-## Dev Container
-
-Pre-configured with:
-
-- Node.js 20
-- GitHub Copilot extension
-
-Use via VS Code: `code --remote-container-url <repo-url>`
+Releases happen on merge to `main`.
 
 ## Current Branch
 
-Main branch is the release branch. Feature work branches from here and merges back via PR. Branch naming follows: `{type}/CFN-{issue-number}-{slug}` (e.g., `feature/CFN-42-add-encryption`).
-
+Main branch is the release branch. Feature work branches from `main` and merges back via PR. Branch naming follows `{type}/CFN-{issue-number}-{slug}` (for example, `feature/CFN-42-add-encryption`).
